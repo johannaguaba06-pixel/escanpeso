@@ -1,24 +1,246 @@
-# Compiled class file
-*.class
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#0a0a0a">
+  <title>Telescopio Zoom Pro</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; }
+    body {
+      background: #050505;
+      color: #fff;
+      font-family: system-ui, -apple-system, sans-serif;
+      height: 100dvh;
+      display: flex;
+      flex-direction: column;
+      overflow: hidden;
+    }
+    #viewer {
+      position: relative;
+      flex: 1;
+      overflow: hidden;
+      background: #000;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    video {
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      transform-origin: center center;
+      transition: transform 0.08s linear;
+    }
+    /* Mira de telescopio */
+    .crosshair {
+      position: absolute;
+      width: 60%;
+      max-width: 260px;
+      aspect-ratio: 1;
+      border: 1px solid rgba(255, 255, 255, 0.35);
+      border-radius: 50%;
+      pointer-events: none;
+      box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.45);
+    }
+    .crosshair::before, .crosshair::after {
+      content: '';
+      position: absolute;
+      background: rgba(0, 229, 255, 0.65);
+    }
+    .crosshair::before { top: 50%; left: 10%; right: 10%; height: 1px; }
+    .crosshair::after { left: 50%; top: 10%; bottom: 10%; width: 1px; }
 
-# Log file
-*.log
+    .badge {
+      position: absolute;
+      top: 14px;
+      left: 14px;
+      background: rgba(0, 0, 0, 0.65);
+      border: 1px solid rgba(0, 229, 255, 0.4);
+      padding: 6px 12px;
+      border-radius: 20px;
+      font-size: 13px;
+      font-weight: 600;
+      color: #00e5ff;
+    }
+    .zoom-readout {
+      position: absolute;
+      top: 14px;
+      right: 14px;
+      background: rgba(0, 0, 0, 0.65);
+      padding: 6px 12px;
+      border-radius: 20px;
+      font-size: 14px;
+      font-weight: bold;
+    }
+    #controls {
+      background: #111;
+      padding: 16px 18px 24px;
+      border-top: 1px solid #222;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    .slider-row {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      font-size: 13px;
+      color: #aaa;
+    }
+    input[type="range"] {
+      flex: 1;
+      accent-color: #00e5ff;
+      height: 6px;
+    }
+    .buttons {
+      display: flex;
+      justify-content: space-around;
+      align-items: center;
+    }
+    button {
+      border: none;
+      cursor: pointer;
+      font-weight: 600;
+      border-radius: 50px;
+      transition: transform 0.1s;
+    }
+    button:active { transform: scale(0.95); }
+    .btn-secondary {
+      background: #242424;
+      color: #fff;
+      padding: 12px 18px;
+      font-size: 13px;
+    }
+    .btn-shutter {
+      width: 68px;
+      height: 68px;
+      border-radius: 50%;
+      background: #fff;
+      border: 4px solid #00e5ff;
+      box-shadow: 0 0 14px rgba(0, 229, 255, 0.5);
+    }
+    #status {
+      text-align: center;
+      font-size: 12px;
+      color: #bbb;
+      min-height: 16px;
+    }
+  </style>
+</head>
+<body>
+  <div id="viewer">
+    <video id="video" autoplay playsinline muted></video>
+    <div class="crosshair"></div>
+    <div class="badge">HD / 500MP SIM</div>
+    <div class="zoom-readout" id="zoomText">1.0x</div>
+  </div>
 
-# BlueJ files
-*.ctxt
+  <div id="controls">
+    <div id="status">Iniciando cámara...</div>
+    <div class="slider-row">
+      <span>1x</span>
+      <input type="range" id="zoomSlider" min="1" max="50" step="0.5" value="1">
+      <span>50x</span>
+    </div>
+    <div class="buttons">
+      <button class="btn-secondary" id="toggleLens">Lente</button>
+      <button class="btn-shutter" id="captureBtn" aria-label="Capturar foto"></button>
+      <button class="btn-secondary" id="resetBtn">1x</button>
+    </div>
+  </div>
 
-# Mobile Tools for Java (J2ME)
-.mtj.tmp/
+  <canvas id="canvas" style="display:none;"></canvas>
 
-# Package Files #
-*.jar
-*.war
-*.nar
-*.ear
-*.zip
-*.tar.gz
-*.rar
+  <script>
+    const video = document.getElementById('video');
+    const zoomSlider = document.getElementById('zoomSlider');
+    const zoomText = document.getElementById('zoomText');
+    const captureBtn = document.getElementById('captureBtn');
+    const toggleLens = document.getElementById('toggleLens');
+    const resetBtn = document.getElementById('resetBtn');
+    const statusEl = document.getElementById('status');
+    const canvas = document.getElementById('canvas');
 
-# virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
-hs_err_pid*
-replay_pid*
+    let stream = null;
+    let videoTrack = null;
+    let currentFacing = 'environment';
+    let hardwareZoomSupported = false;
+
+    async function startCamera() {
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+      }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: currentFacing,
+            width: { ideal: 3840 },
+            height: { ideal: 2160 }
+          },
+          audio: false
+        });
+        video.srcObject = stream;
+        videoTrack = stream.getVideoTracks()[0];
+        const caps = videoTrack.getCapabilities ? videoTrack.getCapabilities() : {};
+        hardwareZoomSupported = Boolean(caps.zoom);
+        statusEl.textContent = hardwareZoomSupported
+          ? 'Cámara lista (Zoom óptico + digital)'
+          : 'Cámara lista (Zoom digital activo)';
+      } catch (err) {
+        statusEl.textContent = 'Error: permite el acceso a la cámara (requiere HTTPS o localhost).';
+      }
+    }
+
+    function applyZoom(val) {
+      const zoom = parseFloat(val);
+      zoomText.textContent = zoom.toFixed(1) + 'x';
+      // Zoom digital visual fluido
+      video.style.transform = `scale(${zoom})`;
+      // Si el sensor soporta zoom por hardware, lo aplicamos también
+      if (videoTrack && hardwareZoomSupported) {
+        const caps = videoTrack.getCapabilities();
+        const hwVal = Math.min(Math.max(zoom, caps.zoom.min), caps.zoom.max);
+        videoTrack.applyConstraints({ advanced: [{ zoom: hwVal }] }).catch(() => {});
+      }
+    }
+
+    zoomSlider.addEventListener('input', (e) => applyZoom(e.target.value));
+    resetBtn.addEventListener('click', () => {
+      zoomSlider.value = 1;
+      applyZoom(1);
+    });
+    toggleLens.addEventListener('click', () => {
+      currentFacing = currentFacing === 'environment' ? 'user' : 'environment';
+      startCamera();
+    });
+
+    captureBtn.addEventListener('click', () => {
+      const zoom = parseFloat(zoomSlider.value);
+      const vw = video.videoWidth || 1280;
+      const vh = video.videoHeight || 720;
+
+      // Recorte del centro según el zoom y reescalado en alta resolución
+      const cropW = vw / zoom;
+      const cropH = vh / zoom;
+      const sx = (vw - cropW) / 2;
+      const sy = (vh - cropH) / 2;
+
+      canvas.width = vw;
+      canvas.height = vh;
+      const ctx = canvas.getContext('2d');
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      ctx.drawImage(video, sx, sy, cropW, cropH, 0, 0, vw, vh);
+
+      const link = document.createElement('a');
+      link.download = `telescopio_${zoom.toFixed(1)}x.png`;
+      link.href = canvas.toDataURL('image/png');
+      link.click();
+      statusEl.textContent = `Foto guardada con zoom ${zoom.toFixed(1)}x`;
+    });
+
+    startCamera();
+  </script>
+</body>
+</html>
